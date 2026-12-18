@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from risk_engine import parse_timestamp
+from road_common import parse_timestamp
 from road_engine import visibility_risk
 
 

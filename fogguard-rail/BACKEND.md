@@ -4,10 +4,10 @@ The repository root README defines the product requirements. Deploy the SAM temp
 
 ```powershell
 sam build
-sam deploy --stack-name fogguard-rail --region ap-southeast-2 --resolve-s3 --capabilities CAPABILITY_IAM --parameter-overrides AlertEmail=you@example.com
+sam deploy --stack-name fogsafe-road --region ap-southeast-2 --resolve-s3 --capabilities CAPABILITY_IAM --parameter-overrides AlertEmail=you@example.com
 ```
 
-All endpoints use AWS IAM request signing. The existing stack gains RoadWeather, RoadJourneys, RoadAlerts, and a road API Lambda. Road advisory publishing uses the existing SNS topic and its confirmed subscription.
+All endpoints use AWS IAM request signing. The road stack provisions RoadWeather, RoadJourneys, RoadAlerts, and a road API Lambda. Road advisory publishing uses its own SNS topic and optional email subscription.
 
 | Endpoint | Input | Result |
 | --- | --- | --- |
@@ -32,9 +32,9 @@ Open-Meteo supplies model forecasts, including the latest hourly estimate. Respo
 
 Thresholds follow the prototype in the root README. Missing or invalid visibility produces INSUFFICIENT_DATA. Overall road safety requires additional information about traffic, road conditions, and official guidance. Humidity never substitutes for a visibility measurement.
 
-The backend returns rule-based forecast advisories. A trained Random Forest requires labeled historical visibility data and evaluation. Frontend maps, voice delivery, road journey scheduling, and continuous background weather checks remain further integration work. Road zone checks currently run when the frontend posts a position. The existing five-minute schedule processes railway trips.
+The backend returns rule-based forecast advisories. A trained Random Forest requires labeled historical visibility data and evaluation. Frontend maps, voice delivery, road journey scheduling, and continuous background weather checks remain further integration work. Road zone checks currently run when the frontend posts a position.
 
-Road alerts are recorded in RoadAlerts. Repeated advisories share a conditional key. An ambiguous SNS response can produce duplicate delivery on retry. Existing railway APIs remain available for data already created by the Phase 1 and Phase 2 demo.
+Road alerts are recorded in RoadAlerts. Repeated advisories share a conditional key. An ambiguous SNS response can produce duplicate delivery on retry.
 
 ```powershell
 $env:PYTHONPATH = 'src'

@@ -10,8 +10,8 @@ from uuid import uuid4
 
 import boto3
 
-from handler import ApiError, _body, _identifier, table
-from risk_engine import parse_timestamp
+from road_common import ApiError, _body, _identifier, table
+from road_common import parse_timestamp
 from road_adapter import road_routes, weather_at, weather_series
 from road_engine import LEVELS, coordinate, distance_km, exposure, sample_geometry
 
