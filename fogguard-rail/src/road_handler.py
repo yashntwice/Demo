@@ -1,0 +1,193 @@
+"""Road weather, forecast, route comparison, and journey advisory API."""
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from urllib.error import URLError
+from uuid import uuid4
+
+import boto3
+
+from handler import ApiError, _body, _identifier, table
+from risk_engine import parse_timestamp
+from road_adapter import road_routes, weather_at, weather_series
+from road_engine import LEVELS, coordinate, distance_km, exposure, sample_geometry
+
+
+def response(status, data):
+    return {"statusCode": status, "headers": {"content-type": "application/json", "cache-control": "no-store"},
+            "body": json.dumps(data, default=float, allow_nan=False)}
+
+
+def _weather(location, when):
+    try:
+        return weather_at(weather_series(location), when)
+    except (OSError, URLError, ValueError, KeyError, IndexError):
+        return {"risk_state": "INSUFFICIENT_DATA", "reason": "WEATHER_PROVIDER_UNAVAILABLE", "timestamp_iso": when.isoformat()}
+
+
+def _outlook(point):
+    now = datetime.now(UTC)
+    try:
+        rows = weather_series(point)
+        current = weather_at(rows, now)
+        later = [weather_at(rows, now + timedelta(hours=hour)) for hour in range(1, 7)]
+        rank = LEVELS.get(current["risk_state"])
+        improvement = next((row["timestamp_iso"] for row in later if rank is not None
+                            and 0 <= LEVELS.get(row["risk_state"], -1) < rank), None)
+        return {**point, "weather": current, "deterioration_next_hour": rank is not None
+                and LEVELS.get(later[0]["risk_state"], -1) > rank, "potential_improvement_iso": improvement}
+    except (OSError, ValueError, KeyError, IndexError):
+        return {**point, "weather": {"risk_state": "INSUFFICIENT_DATA"}}
+
+
+def analyze_route(route, departure):
+    points = sample_geometry(route["geometry"]["coordinates"])
+    total = points[-1]["distance_km"]
+
+    def inspect(point):
+        fraction = point["distance_km"] / total if total else 0
+        arrival = departure + timedelta(seconds=route["duration"] * fraction)
+        return {**point, "expected_arrival_iso": arrival.isoformat(), "weather": _weather(point, arrival)}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        samples = list(pool.map(inspect, points))
+    return {"geometry": route["geometry"], "distance_km": route["distance"] / 1000,
+            "duration_mins": route["duration"] / 60, "samples": samples, **exposure(samples)}
+
+
+def _routes(data):
+    origin, destination = coordinate(data.get("origin")), coordinate(data.get("destination"))
+    departure = parse_timestamp(data.get("departure_iso", datetime.now(UTC).isoformat()))
+    if not datetime.now(UTC) - timedelta(minutes=5) <= departure <= datetime.now(UTC) + timedelta(hours=48):
+        raise ValueError("departure_iso must be within the next 48 hours")
+    routes = [analyze_route(route, departure) for route in road_routes(origin, destination)]
+    return {"origin": origin, "destination": destination, "departure_iso": departure.isoformat(), "routes": routes,
+            "advisory": "Visibility thresholds are prototype estimates. Review road conditions and official travel guidance."}
+
+
+def _stored(data):
+    return json.loads(json.dumps(data, default=float, allow_nan=False), parse_float=Decimal)
+
+
+def _journey(journey_id):
+    found = table("ROAD_JOURNEYS_TABLE").get_item(Key={"journey_id": journey_id}, ConsistentRead=True).get("Item")
+    if not found:
+        raise ApiError(404, "Journey not found")
+    return json.loads(json.dumps(found, default=float))
+
+
+def _position(journey, data):
+    """Require a recent GPS point near route geometry before estimating distance ahead."""
+    position = coordinate(data)
+    stamp = parse_timestamp(data["timestamp_iso"])
+    age = (datetime.now(UTC) - stamp).total_seconds()
+    if age < -60 or age > 120:
+        raise ValueError("Position timestamp must be within the last two minutes")
+    coords = journey["route"]["geometry"]["coordinates"]
+    current = [position["longitude"], position["latitude"]]
+    index = min(range(len(coords)), key=lambda i: distance_km(coords[i], current))
+    if distance_km(coords[index], current) > 0.5:
+        raise ValueError("Position must be within 500 metres of the planned route")
+    progress = sum(distance_km(a, b) for a, b in zip(coords[:index], coords[1:index + 1]))
+    zones = [sample for sample in journey["route"]["samples"]
+             if sample["distance_km"] >= progress and sample["weather"]["risk_state"] in ("HIGH", "VERY_HIGH")]
+    return position, progress, zones
+
+
+def _alert(journey, kind, message, fingerprint):
+    """Lease a specific advisory before publishing; retry after a failed/ambiguous publish."""
+    alerts = table("ROAD_ALERTS_TABLE")
+    key = {"alert_id": f"{journey['journey_id']}-{kind}-{fingerprint}"}
+    now = int(datetime.now(UTC).timestamp())
+    try:
+        alerts.update_item(Key=key, UpdateExpression="SET lease_until = :lease, #state = :pending, journey_id = :journey, message = :message",
+                           ConditionExpression="attribute_not_exists(alert_id) OR (#state = :pending AND lease_until < :now)",
+                           ExpressionAttributeNames={"#state": "status"},
+                           ExpressionAttributeValues={":lease": now + 45, ":pending": "PENDING", ":now": now,
+                                                      ":journey": journey["journey_id"], ":message": message})
+    except alerts.meta.client.exceptions.ConditionalCheckFailedException:
+        return {**key, "status": "ALREADY_RECORDED"}
+    published = boto3.client("sns").publish(TopicArn=os.environ["FOG_ALERTS_TOPIC_ARN"], Subject=f"FogSafe | {kind}", Message=message)
+    alerts.update_item(Key=key, UpdateExpression="SET #state = :sent, sns_message_id = :id, created_at = :time",
+                       ExpressionAttributeNames={"#state": "status"},
+                       ExpressionAttributeValues={":sent": "PUBLISHED", ":id": published["MessageId"], ":time": datetime.now(UTC).isoformat()})
+    return {**key, "status": "PUBLISHED", "message": message}
+
+
+def lambda_handler(event, context):
+    route = event.get("routeKey")
+    try:
+        if route in ("GET /weather", "GET /forecast"):
+            params = event.get("queryStringParameters") or {}
+            location = coordinate({key: float(params[key]) for key in ("latitude", "longitude")})
+            rows = weather_series(location)
+            now = datetime.now(UTC)
+            if route == "GET /weather":
+                weather = weather_at(rows, now)
+                snapshot = {"location_id": f"{location['latitude']:.4f},{location['longitude']:.4f}",
+                            "location": location, "weather": weather}
+                table("ROAD_WEATHER_TABLE").put_item(Item=_stored(snapshot))
+                return response(200, snapshot)
+            forecast = [weather_at(rows, now + timedelta(hours=hour)) for hour in range(24)]
+            current_rank = LEVELS.get(forecast[0]["risk_state"])
+            deterioration = current_rank is not None and LEVELS.get(forecast[1]["risk_state"], -1) > current_rank
+            improvement = next((row["timestamp_iso"] for row in forecast[1:]
+                                if current_rank is not None and 0 <= LEVELS.get(row["risk_state"], -1) < current_rank), None)
+            return response(200, {"location": location, "forecast": forecast,
+                                  "deterioration_next_hour": deterioration,
+                                  "potential_improvement_iso": improvement,
+                                  "method": "VISIBILITY_RULES_ON_PROVIDER_FORECAST"})
+        if route in ("POST /routes/analyze", "POST /routes/compare", "POST /journeys"):
+            data = _body(event)
+            analysis = _routes(data)
+            if route != "POST /journeys":
+                return response(200, analysis)
+            index = data.get("route_index", 0)
+            if type(index) is not int or not 0 <= index < len(analysis["routes"]):
+                raise ValueError("route_index is outside the returned alternatives")
+            journey = {"journey_id": uuid4().hex, "route": analysis["routes"][index], "departure_iso": analysis["departure_iso"],
+                       "origin": analysis["origin"], "destination": analysis["destination"], "status": "ACTIVE"}
+            table("ROAD_JOURNEYS_TABLE").put_item(Item=_stored(journey))
+            if journey["route"]["known_worst_risk"] in ("HIGH", "VERY_HIGH"):
+                journey["alert"] = _alert(journey, "PRE_JOURNEY", "Reduced visibility is forecast along your planned route. Review conditions before departure.", "initial")
+            return response(201, journey)
+        params = event.get("pathParameters") or {}
+        journey_id = _identifier(params.get("journey_id"), "journey_id")
+        journey = _journey(journey_id)
+        if route == "GET /journeys/{journey_id}":
+            return response(200, journey)
+        if route == "POST /journeys/{journey_id}/position":
+            data = _body(event)
+            position, progress, zones = _position(journey, data)
+            # Refresh weather at remaining sample points using the current time.
+            ahead = [sample for sample in journey["route"]["samples"] if sample["distance_km"] >= progress]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                refreshed = list(pool.map(_outlook, ahead))
+            zones = [point for point in refreshed if point["weather"]["risk_state"] in ("HIGH", "VERY_HIGH")]
+            alert = None
+            advisories = []
+            if zones:
+                zone = zones[0]
+                distance = round(zone["distance_km"] - progress, 1)
+                alert = _alert(journey, "UPCOMING_FOG_ZONE", f"Reduced visibility is estimated near a route sample approximately {distance} km ahead. Adjust speed and following distance for conditions.", str(zone["distance_km"]))
+                advisories.append(alert)
+            if any(point.get("deterioration_next_hour") for point in refreshed):
+                advisories.append(_alert(journey, "WEATHER_DETERIORATION", "Visibility is forecast to deteriorate near remaining route samples during the next hour.", datetime.now(UTC).strftime("%Y%m%d%H")))
+            improvements = [point["potential_improvement_iso"] for point in refreshed if point.get("potential_improvement_iso")]
+            if improvements:
+                improvement = max(improvements)
+                advisories.append(_alert(journey, "DEPARTURE_TIME", f"Forecast visibility may improve at some remaining route samples by {improvement}. Review the full route forecast before changing departure time.", improvement))
+            table("ROAD_JOURNEYS_TABLE").update_item(Key={"journey_id": journey_id},
+                UpdateExpression="SET last_position = :position, position_timestamp = :stamp, remaining_weather = :weather",
+                ExpressionAttributeValues={":position": _stored(position), ":stamp": parse_timestamp(data["timestamp_iso"]).isoformat(), ":weather": _stored(refreshed)})
+            return response(200, {"progress_km": progress, "samples": refreshed, "alerts": advisories})
+        raise ApiError(404, "Route not found")
+    except ApiError as error:
+        return response(error.status, {"error": str(error)})
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        return response(400, {"error": str(error)})
+    except (OSError, URLError):
+        return response(503, {"error": "Weather or routing provider is unavailable", "risk_state": "INSUFFICIENT_DATA"})

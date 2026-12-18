@@ -1,4 +1,12 @@
-# FogGuard Rail completion status
+# Backend completion status
+
+The product specification is the root FogSafe README. Road APIs were added to align the backend with its visibility monitoring, forecast, route detection, planning, and advisory modules. Usage is documented in BACKEND.md. The separate railway README was removed.
+
+The road implementation adds weather persistence, hourly provider forecasts, eight road-distance samples per alternative, route coverage metrics, stored journeys, recent position validation, and recorded SNS pre-journey and upcoming-zone advisories. All 39 tests pass, SAM lint validation passes, and all Lambda packages build.
+
+The road changes have yet to be deployed or verified against AWS. Forecast deterioration and potential improvement are returned as API metadata. Position updates also issue SNS deterioration and potential-departure-improvement advisories. Road background scheduling, frontend maps/audio, and a trained model remain pending. A trained model requires labeled historical visibility data.
+
+The following records the previously verified railway implementation.
 
 ## Completed implementation
 
@@ -25,7 +33,7 @@
 
 ## Deployment decision and remaining checks
 
-The deployed region is ap-southeast-2 (Sydney). The original Mumbai target, ap-south-1, was blocked by an AWS Organizations service control policy. The user approved proceeding in Sydney. Use ap-southeast-2 for deploy commands, API request signing, SNS commands, and log inspection against that deployment. The backend README retains the original Mumbai deployment examples.
+The deployed region is ap-southeast-2 (Sydney). The original Mumbai target, ap-south-1, was blocked by an AWS Organizations service control policy. The user approved proceeding in Sydney. Use ap-southeast-2 for deploy commands, API request signing, SNS commands, and log inspection against that deployment.
 
 Actual receipt of the alert email and an EventBridge-triggered invocation observed in CloudWatch have yet to be confirmed. The SNS subscription itself is confirmed, and the live application recorded SNS publish acceptance.
 

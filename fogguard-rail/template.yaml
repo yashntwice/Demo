@@ -151,6 +151,113 @@ Resources:
             Method: POST
             TimeoutInMillis: 29000
 
+  RoadWeather:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: location_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: location_id
+          KeyType: HASH
+
+  RoadJourneys:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: journey_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: journey_id
+          KeyType: HASH
+
+  RoadAlerts:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: alert_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: alert_id
+          KeyType: HASH
+
+  RoadHandler:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      Architectures: [arm64]
+      CodeUri: src/
+      Handler: road_handler.lambda_handler
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          ROAD_WEATHER_TABLE: !Ref RoadWeather
+          ROAD_JOURNEYS_TABLE: !Ref RoadJourneys
+          ROAD_ALERTS_TABLE: !Ref RoadAlerts
+          FOG_ALERTS_TOPIC_ARN: !Ref FogAlertsTopic
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+              Resource: [!GetAtt RoadWeather.Arn, !GetAtt RoadJourneys.Arn, !GetAtt RoadAlerts.Arn]
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref FogAlertsTopic
+      Events:
+        RoadRoute0:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /weather
+            Method: GET
+            TimeoutInMillis: 29000
+        RoadRoute1:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /forecast
+            Method: GET
+            TimeoutInMillis: 29000
+        RoadRoute2:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /routes/analyze
+            Method: POST
+            TimeoutInMillis: 29000
+        RoadRoute3:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /routes/compare
+            Method: POST
+            TimeoutInMillis: 29000
+        RoadRoute4:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /journeys
+            Method: POST
+            TimeoutInMillis: 29000
+        RoadRoute5:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /journeys/{journey_id}
+            Method: GET
+            TimeoutInMillis: 29000
+        RoadRoute6:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /journeys/{journey_id}/position
+            Method: POST
+            TimeoutInMillis: 29000
+
 Outputs:
   ApiUrl:
     Value: !Sub 'https://${RailApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
