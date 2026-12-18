@@ -343,3 +343,7 @@ Weather data accuracy
 Visibility observations
 
 For the hackathon, we should provide a route comparison and fog exposure advisory, allowing users to make informed decisions.
+
+## FogGuard Rail backend
+
+The implemented railway connection monitoring backend is in [fogguard-rail](fogguard-rail/README.md). See its [completion status](fogguard-rail/STATUS.md) for verification evidence and remaining checks.

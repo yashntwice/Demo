@@ -1,0 +1,162 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: FogGuard Rail railway connection risk API and background monitoring
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional email address for FogGuard Rail alerts
+  ExternalFeedUrl:
+    Type: String
+    Default: ''
+    Description: Optional HTTP(S) endpoint for train and fog observations
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+
+Resources:
+  Trips:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: trip_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: trip_id
+          KeyType: HASH
+
+  CorridorAlternatives:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: junction_code
+          AttributeType: S
+      KeySchema:
+        - AttributeName: junction_code
+          KeyType: HASH
+
+  RailApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefinitionBody:
+        openapi: '3.0.1'
+        info:
+          title: !Ref AWS::StackName
+          version: '1.0'
+        paths: {}
+      Auth:
+        EnableIamAuthorizer: true
+        DefaultAuthorizer: AWS_IAM
+
+  RailHandler:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      CodeUri: src/
+      Handler: handler.lambda_handler
+      MemorySize: 128
+      Timeout: 5
+      Environment:
+        Variables:
+          TRIPS_TABLE: !Ref Trips
+          CORRIDOR_ALTERNATIVES_TABLE: !Ref CorridorAlternatives
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt CorridorAlternatives.Arn
+      Events:
+        CreateTrip:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /trips
+            Method: POST
+        ReadTrip:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /trips/{trip_id}
+            Method: GET
+        UpdateDelay:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /trips/{trip_id}/delay
+            Method: PATCH
+        ListAlternatives:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /junctions/{junction_code}/alternatives
+            Method: GET
+
+  FogAlertsTopic:
+    Type: AWS::SNS::Topic
+
+  FogAlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref FogAlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  MonitorTripsLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      Architectures: [arm64]
+      CodeUri: src/
+      Handler: monitor_handler.lambda_handler
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          TRIPS_TABLE: !Ref Trips
+          FOG_ALERTS_TOPIC_ARN: !Ref FogAlertsTopic
+          EXTERNAL_FEED_URL: !Ref ExternalFeedUrl
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Scan
+                - dynamodb:UpdateItem
+              Resource: !GetAtt Trips.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref FogAlertsTopic
+      Events:
+        MonitorSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+            Enabled: true
+        PollNow:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RailApi
+            Path: /trips/poll-now
+            Method: POST
+            TimeoutInMillis: 29000
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${RailApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  TripsTableName:
+    Value: !Ref Trips
+  CorridorAlternativesTableName:
+    Value: !Ref CorridorAlternatives
+  FogAlertsTopicArn:
+    Value: !Ref FogAlertsTopic
