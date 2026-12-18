@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FogSafe — Intelligent Fog Safety Companion</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge" aria-hidden="true">🌫️</span>
+      <div>
+        <h1>FogSafe</h1>
+        <p class="subtitle">Road Visibility &amp; Journey Safety Companion</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <label class="voice-toggle">
+        <input type="checkbox" id="voice-toggle" checked />
+        <span>Voice Alerts</span>
+      </label>
+      <span id="server-status" class="status-pill status-checking">Connecting...</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="FogSafe Controls">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="weather-panel">
+          1. Location Fog
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="route-panel">
+          2. Route Check
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="journey-panel">
+          3. Live Drive
+        </button>
+      </nav>
+
+      <!-- Step 4 will wire live weather & 24h forecast here -->
+      <section id="weather-panel" class="panel active" role="tabpanel">
+        <h2>Current Fog &amp; 24h Outlook</h2>
+        <p class="hint">Search a city or pick a quick preset to check visibility and forecast risk.</p>
+
+        <form id="location-form" class="input-group">
+          <label for="location-query">City or Place Name</label>
+          <div class="inline-row">
+            <input id="location-query" type="text" placeholder="e.g. Delhi, Greater Noida, Agra" required />
+            <button type="submit" class="btn-primary">Check</button>
+          </div>
+        </form>
+
+        <div class="preset-row" aria-label="Quick locations">
+          <button type="button" class="btn-chip" data-lat="28.6139" data-lon="77.2090" data-name="Delhi">Delhi</button>
+          <button type="button" class="btn-chip" data-lat="28.4744" data-lon="77.5040" data-name="Greater Noida">Greater Noida</button>
+          <button type="button" class="btn-chip" data-lat="27.1767" data-lon="78.0081" data-name="Agra">Agra</button>
+        </div>
+
+        <div id="weather-result" class="card empty-state">
+          Select a location to view current visibility, temperature, humidity, and 24-hour fog outlook.
+        </div>
+      </section>
+
+      <!-- Step 5 will wire route comparison & map markers here -->
+      <section id="route-panel" class="panel" role="tabpanel" hidden>
+        <h2>Smart Route Fog Detection</h2>
+        <p class="hint">Compare road routes by distance, travel time, visibility coverage, and fog exposure.</p>
+
+        <form id="route-form" class="stack">
+          <div class="input-group">
+            <label for="origin-query">Origin</label>
+            <input id="origin-query" type="text" value="Delhi" required />
+          </div>
+          <div class="input-group">
+            <label for="destination-query">Destination</label>
+            <input id="destination-query" type="text" value="Agra" required />
+          </div>
+          <div class="input-group">
+            <label for="departure-input">Departure Time (next 48 hours)</label>
+            <input id="departure-input" type="datetime-local" required />
+          </div>
+          <button type="submit" class="btn-primary">Analyze &amp; Compare Routes</button>
+        </form>
+
+        <div id="routes-result" class="stack">
+          <div class="card empty-state">
+            Enter origin and destination to inspect 8 sampled road checkpoints per route.
+          </div>
+        </div>
+      </section>
+
+      <!-- Step 6 will wire active journey tracking & voice/banner alerts here -->
+      <section id="journey-panel" class="panel" role="tabpanel" hidden>
+        <h2>Live Journey &amp; Fog Alerts</h2>
+        <p class="hint">Start a route from the Route Check tab, then simulate driving checkpoints along the road.</p>
+
+        <div id="journey-status" class="card empty-state">
+          No active journey yet. Compare routes and click <strong>Start Journey</strong> on one.
+        </div>
+
+        <div id="alerts-feed" class="stack" aria-live="polite"></div>
+      </section>
+
+      <footer class="attribution">
+        Prototype visibility thresholds are illustrative only; always follow official road guidance.
+        Map data &copy; OpenStreetMap contributors &middot; Weather by Open-Meteo &middot; Routing by OSRM.
+      </footer>
+    </aside>
+
+    <section class="map-section" aria-label="Interactive Fog Map">
+      <div id="map"></div>
+      <div class="map-legend" aria-label="Fog Risk Legend">
+        <h3>Visibility Risk</h3>
+        <ul>
+          <li><span class="dot risk-low"></span> Low (&gt; 1,000 m)</li>
+          <li><span class="dot risk-moderate"></span> Moderate (500–1,000 m)</li>
+          <li><span class="dot risk-high"></span> High (200–499 m)</li>
+          <li><span class="dot risk-very-high"></span> Very High (&lt; 200 m)</li>
+          <li><span class="dot risk-unknown"></span> Insufficient Data</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="/app.js"></script>
+</body>
+</html>
