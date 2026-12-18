@@ -1,10 +1,9 @@
 /**
  * FogSafe Frontend Application
- * Complete MVP:
- * - Step 4: Location fog & 24h forecast (`GET /weather`, `GET /forecast`)
- * - Step 5: Smart route fog map & comparison (`POST /routes/compare`)
- * - Step 6: Active journey tracking, simulated driving checkpoints, & voice alerts
- *   (`POST /journeys`, `POST /journeys/{id}/position`, Web Speech API)
+ * - Location fog & 24h forecast (`GET /weather`, `GET /forecast`)
+ * - Smart route fog map, checkpoint town names, & comparison (`POST /routes/compare`)
+ * - Active journey tracking, route simulator, live GPS watchPosition,
+ *   practical safety recommendations, browser notifications, & voice alerts
  */
 
 const RISK_META = {
@@ -13,6 +12,19 @@ const RISK_META = {
   HIGH: { label: "High Risk", color: "#f97316" },
   VERY_HIGH: { label: "Very High Risk", color: "#ef4444" },
   INSUFFICIENT_DATA: { label: "Insufficient Data", color: "#94a3b8" },
+};
+
+const SAFETY_TIPS = {
+  VERY_HIGH:
+    "Visibility below 200 m: Delay non-essential travel if possible. Use low-beam headlights and fog lights (never high beams), keep wide following distance, follow lane edge lines, and pull safely off the road with hazard lights on if visibility drops further.",
+  HIGH:
+    "Visibility 200–499 m: Reduce speed well below limits, switch on low-beam headlights, avoid overtaking, and watch carefully for slow vehicles or pedestrians.",
+  MODERATE:
+    "Visibility 500–1,000 m: Drive cautiously with low-beam headlights, leave extra braking distance, and monitor upcoming route checkpoints.",
+  LOW:
+    "Visibility above 1,000 m: Current fog risk is low, though pockets of mist can still form near bridges, fields, and water bodies.",
+  INSUFFICIENT_DATA:
+    "Visibility data is incomplete along part of this route. Treat unmeasured road sections cautiously and check local updates before driving.",
 };
 
 const PRESET_PLACES = {
@@ -24,21 +36,61 @@ const PRESET_PLACES = {
   mathura: { name: "Mathura, India", latitude: 27.4924, longitude: 77.6737 },
 };
 
+const KNOWN_CORRIDOR_CITIES = [
+  { name: "Delhi", latitude: 28.6139, longitude: 77.209 },
+  { name: "Noida", latitude: 28.5355, longitude: 77.391 },
+  { name: "Greater Noida", latitude: 28.4744, longitude: 77.504 },
+  { name: "Gurugram", latitude: 28.4595, longitude: 77.0266 },
+  { name: "Ghaziabad", latitude: 28.6692, longitude: 77.4538 },
+  { name: "Faridabad", latitude: 28.4089, longitude: 77.3178 },
+  { name: "Ballabhgarh", latitude: 28.3418, longitude: 77.326 },
+  { name: "Palwal", latitude: 28.1487, longitude: 77.332 },
+  { name: "Hodal", latitude: 27.892, longitude: 77.372 },
+  { name: "Kosi Kalan", latitude: 27.7955, longitude: 77.4368 },
+  { name: "Vrindavan", latitude: 27.5706, longitude: 77.6946 },
+  { name: "Mathura", latitude: 27.4924, longitude: 77.6737 },
+  { name: "Agra", latitude: 27.1767, longitude: 78.0081 },
+  { name: "Aligarh", latitude: 27.8974, longitude: 78.088 },
+  { name: "Meerut", latitude: 28.9845, longitude: 77.7064 },
+  { name: "Jaipur", latitude: 26.9124, longitude: 75.7873 },
+  { name: "Ambala", latitude: 30.3782, longitude: 76.7767 },
+  { name: "Chandigarh", latitude: 30.7333, longitude: 76.7794 },
+  { name: "Lucknow", latitude: 26.8467, longitude: 80.9462 },
+  { name: "Kanpur", latitude: 26.4499, longitude: 80.3319 },
+];
+
+const reverseGeoCache = new Map();
+
 const state = {
   map: null,
   weatherLayer: null,
   routeLayer: null,
   journeyLayer: null,
+  sampleMarkers: [],
   vehicleMarker: null,
   routeAnalysis: null,
   selectedRouteIndex: 0,
   activeJourney: null,
   drivePercent: 0,
   alertHistory: [],
+  gpsWatchId: null,
+  lastGpsSentAt: 0,
+  lastGpsCoords: null,
+  notificationsEnabled: false,
 };
 
 function riskInfo(riskState) {
   return RISK_META[riskState] || RISK_META.INSUFFICIENT_DATA;
+}
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
 function formatVisibility(metres) {
@@ -76,6 +128,13 @@ function createRiskBadge(riskState, customText) {
   return badge;
 }
 
+function createSafetyBox(riskState) {
+  const box = createElement("div", "safety-box");
+  box.appendChild(createElement("strong", "", "Fog Driving Safety Guidance"));
+  box.appendChild(document.createTextNode(SAFETY_TIPS[riskState] || SAFETY_TIPS.INSUFFICIENT_DATA));
+  return box;
+}
+
 function speakAlert(text) {
   const toggle = document.getElementById("voice-toggle");
   if (!toggle || !toggle.checked || !("speechSynthesis" in window) || !text) return;
@@ -87,6 +146,50 @@ function speakAlert(text) {
   } catch (_err) {
     // Ignore browser speech errors silently so UI stays responsive.
   }
+}
+
+function showBrowserNotification(title, message) {
+  if (!state.notificationsEnabled || !("Notification" in window) || Notification.permission !== "granted") {
+    return;
+  }
+  try {
+    new Notification(title, { body: message });
+  } catch (_err) {
+    // Ignore notification restrictions in unsupported contexts.
+  }
+}
+
+function syncNotificationButton() {
+  const button = document.getElementById("notify-btn");
+  if (!button) return;
+  if (!("Notification" in window)) {
+    button.textContent = "Alerts Unsupported";
+    button.disabled = true;
+    return;
+  }
+  if (Notification.permission === "granted" && state.notificationsEnabled) {
+    button.textContent = "Alerts On";
+    button.style.borderColor = "#22c55e";
+  } else if (Notification.permission === "denied") {
+    button.textContent = "Alerts Blocked";
+    button.style.borderColor = "";
+  } else {
+    button.textContent = "Alerts Off";
+    button.style.borderColor = "";
+  }
+}
+
+async function toggleNotifications() {
+  if (!("Notification" in window)) return;
+  if (Notification.permission === "default") {
+    const result = await Notification.requestPermission();
+    state.notificationsEnabled = result === "granted";
+  } else if (Notification.permission === "granted") {
+    state.notificationsEnabled = !state.notificationsEnabled;
+  } else {
+    state.notificationsEnabled = false;
+  }
+  syncNotificationButton();
 }
 
 async function apiJson(url, options) {
@@ -120,6 +223,91 @@ async function geocodePlace(query) {
     latitude: match.latitude,
     longitude: match.longitude,
   };
+}
+
+function nearestKnownTown(latitude, longitude) {
+  let closest = null;
+  let bestKm = Infinity;
+  KNOWN_CORRIDOR_CITIES.forEach((city) => {
+    const dist = haversineKm(latitude, longitude, city.latitude, city.longitude);
+    if (dist < bestKm) {
+      bestKm = dist;
+      closest = city.name;
+    }
+  });
+  if (closest && bestKm <= 10) return closest;
+  if (closest && bestKm <= 25) return `Near ${closest}`;
+  return null;
+}
+
+function immediateCheckpointLabel(sample, index, total, originLabel, destLabel) {
+  if (sample.placeName) return sample.placeName;
+  if (index === 0 && originLabel) return originLabel.split(",")[0];
+  if (index === total - 1 && destLabel) return destLabel.split(",")[0];
+  const cacheKey = `${sample.latitude.toFixed(2)},${sample.longitude.toFixed(2)}`;
+  if (reverseGeoCache.has(cacheKey)) return reverseGeoCache.get(cacheKey);
+  return nearestKnownTown(sample.latitude, sample.longitude) || `Checkpoint ${index + 1}`;
+}
+
+async function resolveRemotePlaceName(latitude, longitude) {
+  const cacheKey = `${latitude.toFixed(2)},${longitude.toFixed(2)}`;
+  if (reverseGeoCache.has(cacheKey)) return reverseGeoCache.get(cacheKey);
+
+  const localMatch = nearestKnownTown(latitude, longitude);
+  if (localMatch) {
+    reverseGeoCache.set(cacheKey, localMatch);
+    return localMatch;
+  }
+
+  try {
+    const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?${new URLSearchParams({
+      latitude: latitude.toFixed(4),
+      longitude: longitude.toFixed(4),
+      localityLanguage: "en",
+    })}`;
+    const data = await apiJson(url);
+    const resolved = data.city || data.locality || data.principalSubdivision || null;
+    if (resolved) {
+      reverseGeoCache.set(cacheKey, resolved);
+    }
+    return resolved;
+  } catch (_err) {
+    return null;
+  }
+}
+
+async function enrichRouteCheckpointNames(analysis, routeIndex) {
+  const route = analysis?.routes?.[routeIndex];
+  if (!route || !route.samples) return;
+
+  const total = route.samples.length;
+  route.samples.forEach((sample, idx) => {
+    sample.placeName = immediateCheckpointLabel(
+      sample,
+      idx,
+      total,
+      analysis.originLabel,
+      analysis.destinationLabel
+    );
+  });
+
+  // Lazily resolve any generic "Checkpoint N" labels without blocking UI rendering.
+  let updated = false;
+  await Promise.all(
+    route.samples.map(async (sample, idx) => {
+      if (!sample.placeName.startsWith("Checkpoint ")) return;
+      const remoteName = await resolveRemotePlaceName(sample.latitude, sample.longitude);
+      if (remoteName) {
+        sample.placeName = remoteName;
+        updated = true;
+      }
+    })
+  );
+
+  if (updated && state.routeAnalysis === analysis && state.selectedRouteIndex === routeIndex) {
+    drawRouteComparisonOnMap(analysis, routeIndex);
+    renderRouteComparisonCards(analysis, routeIndex);
+  }
 }
 
 function initMap() {
@@ -170,7 +358,11 @@ async function checkServerHealth() {
   const pill = document.getElementById("server-status");
   try {
     const data = await apiJson("/health");
-    pill.textContent = data.mode === "local" ? "Local API Ready" : "API Ready";
+    if (data.mode === "aws-proxy") {
+      pill.textContent = "AWS Proxy Ready";
+    } else {
+      pill.textContent = data.mode === "local" ? "Local API Ready" : "API Ready";
+    }
     pill.className = "status-pill status-ok";
   } catch (_err) {
     pill.textContent = "API Offline";
@@ -246,6 +438,8 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
     );
   }
 
+  card.appendChild(createSafetyBox(current.risk_state));
+
   const forecastHeading = createElement("p", "card-subtitle", "Next 24 Hours (Hourly Fog Outlook)");
   forecastHeading.style.marginTop = "0.75rem";
   card.appendChild(forecastHeading);
@@ -294,9 +488,11 @@ async function loadLocationFog(place) {
 }
 
 function drawSampleMarkers(layer, samples, labelPrefix = "Checkpoint") {
+  const markers = [];
   (samples || []).forEach((sample, idx) => {
     const sampleWeather = sample.weather || {};
     const sampleRisk = riskInfo(sampleWeather.risk_state);
+    const placeTitle = sample.placeName || `${labelPrefix} ${idx + 1}`;
     const marker = L.circleMarker([sample.latitude, sample.longitude], {
       radius: 8,
       color: "#0f172a",
@@ -306,7 +502,7 @@ function drawSampleMarkers(layer, samples, labelPrefix = "Checkpoint") {
     }).addTo(layer);
 
     const popup = createElement("div");
-    popup.appendChild(createElement("strong", "", `${labelPrefix} ${idx + 1} (${sample.distance_km.toFixed(1)} km)`));
+    popup.appendChild(createElement("strong", "", `${placeTitle} (${sample.distance_km.toFixed(1)} km)`));
     popup.appendChild(document.createElement("br"));
     popup.appendChild(document.createTextNode(`${sampleRisk.label} · ${formatVisibility(sampleWeather.visibility)}`));
     if (sample.expected_arrival_iso) {
@@ -314,11 +510,14 @@ function drawSampleMarkers(layer, samples, labelPrefix = "Checkpoint") {
       popup.appendChild(document.createTextNode(`ETA: ${formatLocalTime(sample.expected_arrival_iso)}`));
     }
     marker.bindPopup(popup);
+    markers.push(marker);
   });
+  return markers;
 }
 
 function drawRouteComparisonOnMap(analysis, selectedIndex) {
   state.routeLayer.clearLayers();
+  state.sampleMarkers = [];
   const routes = analysis.routes || [];
   let selectedBounds = null;
 
@@ -343,7 +542,7 @@ function drawRouteComparisonOnMap(analysis, selectedIndex) {
 
   const chosen = routes[selectedIndex];
   if (chosen) {
-    drawSampleMarkers(state.routeLayer, chosen.samples);
+    state.sampleMarkers = drawSampleMarkers(state.routeLayer, chosen.samples);
   }
 
   if (selectedBounds && selectedBounds.isValid()) {
@@ -354,6 +553,7 @@ function drawRouteComparisonOnMap(analysis, selectedIndex) {
 function selectAnalyzedRoute(index) {
   if (!state.routeAnalysis) return;
   state.selectedRouteIndex = index;
+  enrichRouteCheckpointNames(state.routeAnalysis, index);
   drawRouteComparisonOnMap(state.routeAnalysis, index);
   renderRouteComparisonCards(state.routeAnalysis, index);
 }
@@ -406,6 +606,47 @@ function renderRouteComparisonCards(analysis, selectedIndex) {
     });
     card.appendChild(metrics);
 
+    if (isSelected) {
+      const sectionHeading = createElement("p", "card-subtitle", "Route Sections (Click a checkpoint to inspect)");
+      sectionHeading.style.marginTop = "0.7rem";
+      card.appendChild(sectionHeading);
+
+      const sectionsList = createElement("div", "sections-list");
+      (route.samples || []).forEach((sample, idx) => {
+        const sampleWeather = sample.weather || {};
+        const sampleRisk = riskInfo(sampleWeather.risk_state);
+        const row = createElement("button", "section-row");
+        row.type = "button";
+
+        const label = sample.placeName || `Checkpoint ${idx + 1}`;
+        const nameCol = createElement("span");
+        nameCol.appendChild(createElement("strong", "", label));
+        nameCol.appendChild(document.createTextNode(` · ${sample.distance_km.toFixed(0)} km`));
+
+        const visCol = createElement("span", "section-meta", formatVisibility(sampleWeather.visibility));
+
+        const riskCol = createElement("span", "forecast-risk");
+        const dot = createElement("span", "dot");
+        dot.style.backgroundColor = sampleRisk.color;
+        riskCol.appendChild(dot);
+        riskCol.appendChild(document.createTextNode(sampleRisk.label));
+
+        row.appendChild(nameCol);
+        row.appendChild(visCol);
+        row.appendChild(riskCol);
+
+        row.addEventListener("click", (event) => {
+          event.stopPropagation();
+          const marker = state.sampleMarkers[idx];
+          state.map.setView([sample.latitude, sample.longitude], 11);
+          if (marker) marker.openPopup();
+        });
+        sectionsList.appendChild(row);
+      });
+      card.appendChild(sectionsList);
+      card.appendChild(createSafetyBox(route.known_worst_risk || route.risk_state));
+    }
+
     const actions = createElement("div", "route-actions");
     const inspectBtn = createElement("button", "btn-secondary", "View Checkpoints");
     inspectBtn.type = "button";
@@ -434,11 +675,12 @@ function recordAlerts(alerts) {
       message: item.message,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
     });
-    newMessages.push(item.message);
+    newMessages.push({ kind, message: item.message });
   });
   renderAlertsFeed();
   if (newMessages.length) {
-    speakAlert(newMessages[0]);
+    speakAlert(newMessages[0].message);
+    showBrowserNotification(`FogSafe | ${newMessages[0].kind.replace(/_/g, " ")}`, newMessages[0].message);
   }
 }
 
@@ -446,7 +688,7 @@ function renderAlertsFeed() {
   const feed = document.getElementById("alerts-feed");
   if (!state.alertHistory.length) {
     feed.replaceChildren(
-      createElement("div", "card empty-state", "No alerts triggered yet. Step along the route to check upcoming fog zones.")
+      createElement("div", "card empty-state", "No alerts triggered yet. Step along the route or enable GPS tracking to check upcoming fog zones.")
     );
     return;
   }
@@ -480,6 +722,62 @@ function updateVehicleMarker(lat, lon) {
   state.vehicleMarker.bindPopup(`<strong>Active Vehicle</strong><br>Progress: ${(state.activeJourney?.progressKm || 0).toFixed(1)} km`);
 }
 
+function worstRiskRank(samples) {
+  const order = { LOW: 0, MODERATE: 1, HIGH: 2, VERY_HIGH: 3 };
+  let worst = "INSUFFICIENT_DATA";
+  let bestScore = -1;
+  (samples || []).forEach((sample) => {
+    const risk = sample?.weather?.risk_state;
+    if (risk in order && order[risk] > bestScore) {
+      bestScore = order[risk];
+      worst = risk;
+    }
+  });
+  return worst;
+}
+
+function stopLiveGpsTracking() {
+  if (state.gpsWatchId !== null && "geolocation" in navigator) {
+    navigator.geolocation.clearWatch(state.gpsWatchId);
+  }
+  state.gpsWatchId = null;
+}
+
+function toggleLiveGpsTracking() {
+  if (state.gpsWatchId !== null) {
+    stopLiveGpsTracking();
+    renderActiveJourneyPanel();
+    return;
+  }
+  if (!("geolocation" in navigator)) {
+    renderActiveJourneyPanel("Browser geolocation is unavailable; use the route simulator slider instead.");
+    return;
+  }
+
+  state.lastGpsSentAt = 0;
+  state.lastGpsCoords = null;
+  state.gpsWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const now = Date.now();
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      const movedKm = state.lastGpsCoords
+        ? haversineKm(state.lastGpsCoords.lat, state.lastGpsCoords.lon, lat, lon)
+        : Infinity;
+      if (now - state.lastGpsSentAt < 15000 && movedKm < 0.1) return;
+      state.lastGpsSentAt = now;
+      state.lastGpsCoords = { lat, lon };
+      postJourneyPosition(lat, lon);
+    },
+    (err) => {
+      stopLiveGpsTracking();
+      renderActiveJourneyPanel(`Live GPS stopped (${err.message}). Use the route simulator slider instead.`);
+    },
+    { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 }
+  );
+  renderActiveJourneyPanel();
+}
+
 function renderActiveJourneyPanel(errorText) {
   const statusEl = document.getElementById("journey-status");
   const journey = state.activeJourney;
@@ -492,6 +790,8 @@ function renderActiveJourneyPanel(errorText) {
   const totalKm = journey.route.distance_km || 0;
   const progressKm = journey.progressKm || 0;
   const pct = totalKm > 0 ? Math.min(100, Math.round((progressKm / totalKm) * 100)) : state.drivePercent;
+  const currentSamples = journey.aheadSamples || journey.route.samples || [];
+  const activeRisk = worstRiskRank(currentSamples);
 
   const card = createElement("div", "card");
   const header = createElement("div", "card-header");
@@ -501,7 +801,7 @@ function renderActiveJourneyPanel(errorText) {
     createElement("p", "card-subtitle", `ID: ${journey.journey_id.slice(0, 10)}… · ${progressKm.toFixed(1)} / ${totalKm.toFixed(1)} km`)
   );
   header.appendChild(titleWrap);
-  header.appendChild(createRiskBadge(journey.route.known_worst_risk || journey.route.risk_state));
+  header.appendChild(createRiskBadge(activeRisk));
   card.appendChild(header);
 
   const track = createElement("div", "progress-track");
@@ -536,13 +836,25 @@ function renderActiveJourneyPanel(errorText) {
     sendSimulatedPosition(nextPct);
   });
 
-  const gpsBtn = createElement("button", "btn-secondary", "Use My GPS");
+  const gpsBtn = createElement("button", "btn-secondary", "Check GPS Once");
   gpsBtn.type = "button";
   gpsBtn.addEventListener("click", sendBrowserGpsPosition);
 
+  const watchActive = state.gpsWatchId !== null;
+  const watchBtn = createElement(
+    "button",
+    `btn-secondary${watchActive ? " active-toggle" : ""}`,
+    watchActive ? "Stop Live GPS" : "Auto-Track GPS"
+  );
+  watchBtn.type = "button";
+  watchBtn.addEventListener("click", toggleLiveGpsTracking);
+
   actions.appendChild(nextBtn);
   actions.appendChild(gpsBtn);
+  actions.appendChild(watchBtn);
   card.appendChild(actions);
+
+  card.appendChild(createSafetyBox(activeRisk));
 
   if (errorText) {
     card.appendChild(createElement("div", "notice notice-warn", errorText));
@@ -554,6 +866,7 @@ function renderActiveJourneyPanel(errorText) {
 
 async function startJourneyFromRoute(routeIndex) {
   if (!state.routeAnalysis) return;
+  stopLiveGpsTracking();
   selectAnalyzedRoute(routeIndex);
   activateTab("journey-panel");
 
@@ -577,9 +890,19 @@ async function startJourneyFromRoute(routeIndex) {
       }),
     });
 
+    const analyzedSamples = state.routeAnalysis.routes?.[routeIndex]?.samples || [];
+    if (journey.route?.samples) {
+      journey.route.samples.forEach((sample, idx) => {
+        if (analyzedSamples[idx]?.placeName) {
+          sample.placeName = analyzedSamples[idx].placeName;
+        }
+      });
+    }
+
     state.activeJourney = {
       ...journey,
       progressKm: 0,
+      aheadSamples: journey.route?.samples || [],
       label: `${state.routeAnalysis.originLabel} → ${state.routeAnalysis.destinationLabel}`,
     };
     state.drivePercent = 0;
@@ -619,10 +942,17 @@ async function postJourneyPosition(latitude, longitude) {
       }),
     });
 
+    const originalSamples = journey.route?.samples || [];
+    const refreshed = (result.samples || []).map((sample) => {
+      const match = originalSamples.find((orig) => Math.abs(orig.distance_km - sample.distance_km) < 0.05);
+      return match?.placeName ? { ...sample, placeName: match.placeName } : sample;
+    });
+
     journey.progressKm = result.progress_km || 0;
+    journey.aheadSamples = refreshed;
     state.journeyLayer.clearLayers();
     state.vehicleMarker = null;
-    drawSampleMarkers(state.journeyLayer, result.samples, "Ahead");
+    drawSampleMarkers(state.journeyLayer, refreshed, "Ahead");
     updateVehicleMarker(latitude, longitude);
     state.map.panTo([latitude, longitude]);
 
@@ -689,6 +1019,7 @@ async function handleRouteSubmit(event) {
     };
     state.selectedRouteIndex = 0;
 
+    enrichRouteCheckpointNames(state.routeAnalysis, 0);
     drawRouteComparisonOnMap(state.routeAnalysis, 0);
     renderRouteComparisonCards(state.routeAnalysis, 0);
   } catch (error) {
@@ -697,6 +1028,8 @@ async function handleRouteSubmit(event) {
 }
 
 function wireForms() {
+  document.getElementById("notify-btn")?.addEventListener("click", toggleNotifications);
+
   document.getElementById("location-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const query = document.getElementById("location-query").value.trim();
@@ -731,6 +1064,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initMap();
   initTabs();
   setDefaultDepartureTime();
+  syncNotificationButton();
   wireForms();
   checkServerHealth();
 });

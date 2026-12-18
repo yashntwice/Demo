@@ -26,6 +26,9 @@
         <input type="checkbox" id="voice-toggle" checked />
         <span>Voice Alerts</span>
       </label>
+      <button type="button" id="notify-btn" class="btn-chip" title="Enable desktop/browser notifications">
+        Alerts Off
+      </button>
       <span id="server-status" class="status-pill status-checking">Connecting...</span>
     </div>
   </header>
@@ -44,7 +47,6 @@
         </button>
       </nav>
 
-      <!-- Step 4 will wire live weather & 24h forecast here -->
       <section id="weather-panel" class="panel active" role="tabpanel">
         <h2>Current Fog &amp; 24h Outlook</h2>
         <p class="hint">Search a city or pick a quick preset to check visibility and forecast risk.</p>
@@ -68,7 +70,6 @@
         </div>
       </section>
 
-      <!-- Step 5 will wire route comparison & map markers here -->
       <section id="route-panel" class="panel" role="tabpanel" hidden>
         <h2>Smart Route Fog Detection</h2>
         <p class="hint">Compare road routes by distance, travel time, visibility coverage, and fog exposure.</p>
@@ -96,7 +97,6 @@
         </div>
       </section>
 
-      <!-- Step 6 will wire active journey tracking & voice/banner alerts here -->
       <section id="journey-panel" class="panel" role="tabpanel" hidden>
         <h2>Live Journey &amp; Fog Alerts</h2>
         <p class="hint">Start a route from the Route Check tab, then simulate driving checkpoints along the road.</p>

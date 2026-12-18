@@ -17,8 +17,14 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 from uuid import uuid4
+
+import boto3
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
 
 BACKEND_DIR = Path(__file__).resolve().parent
 SRC_DIR = BACKEND_DIR / "src"
@@ -189,10 +195,68 @@ def resolve_frontend_file(url_path: str, frontend_dir: Path = FRONTEND_DIR) -> P
     return candidate if candidate.is_file() else None
 
 
+def infer_aws_region(api_url: str, explicit_region: str | None = None) -> str:
+    """Resolve AWS region from argument, environment, session, API Gateway host, or default."""
+    if explicit_region:
+        return explicit_region
+    env_region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+    if env_region:
+        return env_region
+    session_region = boto3.Session().region_name
+    if session_region:
+        return session_region
+    host = urlparse(api_url).hostname or ""
+    parts = host.split(".")
+    if len(parts) >= 4 and parts[1] == "execute-api":
+        return parts[2]
+    return "ap-southeast-2"
+
+
+class AwsApiProxy:
+    """Forwards local HTTP calls to a deployed IAM-protected API Gateway with SigV4 signing."""
+
+    def __init__(self, api_url: str, region: str | None = None):
+        cleaned = api_url.strip().rstrip("/")
+        if not cleaned.startswith(("https://", "http://")):
+            raise ValueError("api_url must start with http:// or https://")
+        self.api_url = cleaned
+        self.region = infer_aws_region(cleaned, region)
+
+    def forward(self, method: str, path: str, query: str, body: str) -> tuple[int, str, str]:
+        session = boto3.Session()
+        credentials = session.get_credentials()
+        if credentials is None:
+            return (
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                json.dumps({"error": "AWS credentials not configured for SigV4 proxy"}),
+                "application/json",
+            )
+        target_url = f"{self.api_url}{path}" + (f"?{query}" if query else "")
+        payload = body.encode("utf-8") if body else None
+        headers = {"Content-Type": "application/json"} if payload is not None else {}
+        aws_request = AWSRequest(method=method, url=target_url, data=payload, headers=headers)
+        SigV4Auth(credentials.get_frozen_credentials(), "execute-api", self.region).add_auth(aws_request)
+        outbound = Request(target_url, data=payload, headers=dict(aws_request.headers), method=method)
+        try:
+            with urlopen(outbound, timeout=30) as response:
+                return (
+                    response.status,
+                    response.read().decode("utf-8"),
+                    response.headers.get("Content-Type", "application/json"),
+                )
+        except HTTPError as error:
+            return (
+                error.code,
+                error.read().decode("utf-8"),
+                error.headers.get("Content-Type", "application/json"),
+            )
+
+
 class FogSafeRequestHandler(BaseHTTPRequestHandler):
-    """HTTP handler serving API endpoints via `lambda_handler` and static frontend files."""
+    """HTTP handler serving API endpoints via `lambda_handler` (or AWS proxy) and static frontend files."""
 
     frontend_dir = FRONTEND_DIR
+    api_proxy: AwsApiProxy | None = None
 
     def do_GET(self) -> None:
         self._handle("GET")
@@ -210,13 +274,17 @@ class FogSafeRequestHandler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         parsed = urlparse(self.path)
         if method == "GET" and parsed.path == "/health":
-            self._send_json(HTTPStatus.OK, {"status": "ok", "mode": "local"})
+            self._send_json(HTTPStatus.OK, {"status": "ok", "mode": "aws-proxy" if self.api_proxy else "local"})
             return
 
         length = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(length).decode("utf-8") if length > 0 else ""
         event = build_api_event(method, parsed.path, parsed.query, body)
         if event is not None:
+            if self.api_proxy is not None:
+                status, response_body, content_type = self.api_proxy.forward(method, parsed.path, parsed.query, body)
+                self._send_raw(status, response_body, content_type)
+                return
             result = road_handler.lambda_handler(event, None)
             self._send_raw(
                 result.get("statusCode", 500),
@@ -257,12 +325,28 @@ class FogSafeRequestHandler(BaseHTTPRequestHandler):
         print(f"[HTTP] {self.address_string()} - {format % args}", flush=True)
 
 
-def run_server(host: str = "127.0.0.1", port: int = 8000, use_aws: bool = False) -> None:
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    use_aws: bool = False,
+    api_url: str | None = None,
+    region: str | None = None,
+) -> None:
     """Start the local FogSafe HTTP server."""
-    if not use_aws:
+    proxy = AwsApiProxy(api_url, region=region) if api_url else None
+    if proxy is None and not use_aws:
         install_local_aws_shim()
-    server = ThreadingHTTPServer((host, port), FogSafeRequestHandler)
-    mode = "AWS" if use_aws else "in-memory local store"
+
+    class BoundHandler(FogSafeRequestHandler):
+        api_proxy = proxy
+
+    server = ThreadingHTTPServer((host, port), BoundHandler)
+    if proxy is not None:
+        mode = f"AWS SigV4 proxy -> {proxy.api_url} ({proxy.region})"
+    elif use_aws:
+        mode = "AWS DynamoDB/SNS"
+    else:
+        mode = "in-memory local store"
     print(f"FogSafe local server listening on http://{host}:{port} ({mode})", flush=True)
     try:
         server.serve_forever()
@@ -277,5 +361,13 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--aws", action="store_true", help="Use real AWS DynamoDB/SNS tables from env vars.")
+    parser.add_argument("--api-url", help="Forward API requests with SigV4 signing to a deployed AWS API Gateway URL.")
+    parser.add_argument("--region", help="AWS region override for --api-url SigV4 signing.")
     arguments = parser.parse_args()
-    run_server(host=arguments.host, port=arguments.port, use_aws=arguments.aws)
+    run_server(
+        host=arguments.host,
+        port=arguments.port,
+        use_aws=arguments.aws,
+        api_url=arguments.api_url,
+        region=arguments.region,
+    )

@@ -6,8 +6,10 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.request import Request, urlopen
+
+from botocore.credentials import Credentials
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -111,3 +113,36 @@ class LocalServerTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=2)
+
+    def test_aws_proxy_infers_region_and_signs_requests(self):
+        fake_response = MagicMock()
+        fake_response.status = 200
+        fake_response.read.return_value = b'{"ok":true}'
+        fake_response.headers.get.return_value = "application/json"
+        fake_response.__enter__.return_value = fake_response
+
+        with patch.dict("os.environ", {}, clear=True), patch("local_server.boto3.Session") as mock_session, patch(
+            "local_server.urlopen", return_value=fake_response
+        ) as mock_open:
+            mock_session.return_value.region_name = None
+            mock_session.return_value.get_credentials.return_value = Credentials("AKIAEXAMPLE", "SECRETKEYEXAMPLE")
+            proxy = local_server.AwsApiProxy("https://abc123.execute-api.ap-southeast-2.amazonaws.com/")
+            self.assertEqual(proxy.region, "ap-southeast-2")
+            status, body, content_type = proxy.forward("GET", "/weather", "latitude=28&longitude=77", "")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, '{"ok":true}')
+        self.assertEqual(content_type, "application/json")
+        outbound_req = mock_open.call_args[0][0]
+        lower_headers = {key.lower(): value for key, value in outbound_req.header_items()}
+        self.assertIn("authorization", lower_headers)
+        self.assertIn("AWS4-HMAC-SHA256", lower_headers["authorization"])
+        self.assertIn("x-amz-date", lower_headers)
+
+    def test_aws_proxy_returns_500_when_credentials_missing(self):
+        proxy = local_server.AwsApiProxy("https://abc123.execute-api.ap-southeast-2.amazonaws.com", region="ap-southeast-2")
+        with patch("local_server.boto3.Session") as mock_session:
+            mock_session.return_value.get_credentials.return_value = None
+            status, body, _ = proxy.forward("GET", "/weather", "", "")
+        self.assertEqual(status, 500)
+        self.assertIn("credentials", json.loads(body)["error"].lower())
