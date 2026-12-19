@@ -11,17 +11,20 @@
     crossorigin=""
   />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/dashboard.css" />
 </head>
-<body>
+<body class="weather-view">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-badge" aria-hidden="true">🌫️</span>
+      <span class="brand-badge" aria-hidden="true"><img src="/fog-mark.svg" width="26" height="26" alt="" /></span>
       <div>
         <h1>FogSafe</h1>
         <p class="subtitle">Road Visibility &amp; Journey Safety Companion</p>
       </div>
     </div>
+
     <div class="topbar-actions">
+      <button type="button" id="light-mode" class="btn-chip" aria-pressed="false">Light mode</button>
       <label class="voice-toggle">
         <input type="checkbox" id="voice-toggle" checked />
         <span>Voice Alerts</span>
@@ -29,82 +32,138 @@
       <button type="button" id="notify-btn" class="btn-chip" title="Enable desktop/browser notifications">
         Alerts Off
       </button>
-      <span id="server-status" class="status-pill status-checking">Connecting...</span>
     </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="weather-panel">
+          Check fog
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="route-panel">
+          Plan a route
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="journey-panel">
+          My journey
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="alerts-panel">Safety alerts</button>
+      </nav>
   </header>
 
   <main class="workspace">
     <aside class="sidebar" aria-label="FogSafe Controls">
-      <nav class="tabs" role="tablist">
-        <button class="tab active" role="tab" aria-selected="true" data-tab="weather-panel">
-          1. Location Fog
-        </button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="route-panel">
-          2. Route Check
-        </button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="journey-panel">
-          3. Live Drive
-        </button>
-      </nav>
+
+
 
       <section id="weather-panel" class="panel active" role="tabpanel">
-        <h2>Current Fog &amp; 24h Outlook</h2>
-        <p class="hint">Search a city or pick a quick preset to check visibility and forecast risk.</p>
+        <section class="search-card card">
 
-        <form id="location-form" class="input-group">
-          <label for="location-query">City or Place Name</label>
-          <div class="inline-row">
-            <input id="location-query" type="text" placeholder="e.g. Delhi, Greater Noida, Agra" required />
-            <button type="submit" class="btn-primary">Check</button>
-          </div>
-        </form>
-
-        <div class="preset-row" aria-label="Quick locations">
-          <button type="button" class="btn-chip" data-lat="28.6139" data-lon="77.2090" data-name="Delhi">Delhi</button>
-          <button type="button" class="btn-chip" data-lat="28.4744" data-lon="77.5040" data-name="Greater Noida">Greater Noida</button>
-          <button type="button" class="btn-chip" data-lat="27.1767" data-lon="78.0081" data-name="Agra">Agra</button>
-        </div>
+          <h2>Can you see the road ahead?</h2>
+          <p class="hint">Check visibility and weather before you head out.</p>
+          <form id="location-form" class="input-group">
+            <label for="location-query">Where are you heading?</label>
+            <div class="inline-row">
+              <div class="location-field">
+                <span class="location-symbol" aria-hidden="true">⌖</span>
+                <input id="location-query" type="text" placeholder="Search for a city or town" required />
+                <button type="button" id="use-location" class="btn-chip">Use my location</button>
+              </div>
+              <button type="submit" class="btn-primary">Check fog</button>
+            </div>
+          </form>
+          <div id="saved-places" class="saved-places" hidden></div>
+          <p id="location-feedback" class="hint" role="status" hidden></p>
+        </section>
 
         <div id="weather-result" class="card empty-state">
-          Select a location to view current visibility, temperature, humidity, and 24-hour fog outlook.
+          Search for a place to see its visibility, weather and hourly outlook.
         </div>
       </section>
 
       <section id="route-panel" class="panel" role="tabpanel" hidden>
-        <h2>Smart Route Fog Detection</h2>
-        <p class="hint">Compare road routes by distance, travel time, visibility coverage, and fog exposure.</p>
+        <section class="search-card card">
+          <h2>Find your route</h2>
+          <p class="hint">Compare travel time and fog exposure before you set off.</p>
+          <form id="route-form" class="route-form">
+            <div class="input-group">
+              <label for="origin-query">Origin</label>
+              <div class="location-field">
+                <span class="location-symbol" aria-hidden="true">&#9678;</span>
+                <input id="origin-query" type="text" placeholder="Starting city" required />
+              </div>
+            </div>
+            <div class="input-group">
+              <label for="destination-query">Destination</label>
+              <div class="location-field">
+                <span class="location-symbol" aria-hidden="true">&#8982;</span>
+                <input id="destination-query" type="text" placeholder="Destination city" required />
+              </div>
+            </div>
+            <div class="departure-fields">
+              <div class="input-group">
+                <label for="departure-date">Departure date</label>
+                <input id="departure-date" type="date" aria-describedby="departure-window" required />
+              </div>
+              <div class="input-group">
+                <label for="departure-time">Departure time</label>
+                <input id="departure-time" type="time" aria-describedby="departure-window" required />
+              </div>
+            </div>
+            <div class="input-group">
+              <label for="route-vehicle">Vehicle</label>
+              <select id="route-vehicle">
+                <option value="car">Car</option>
+                <option value="bike">Motorbike</option>
+                <option value="truck">Truck</option>
+              </select>
+            </div>
+            <button type="submit" class="btn-primary">Compare routes</button>
+            <span id="departure-window">Choose a departure within the next 48 hours.</span>
+            <div class="route-actions" id="departure-shortcuts" aria-label="Check a later departure">
+              <button type="button" class="btn-chip" data-delay="30">+30 min</button>
+              <button type="button" class="btn-chip" data-delay="60">+1 hour</button>
+              <button type="button" class="btn-chip" data-delay="120">+2 hours</button>
+            </div>
+            <span id="departure-feedback" class="hint" role="status"></span>
+          </form>
+        </section>
 
-        <form id="route-form" class="stack">
-          <div class="input-group">
-            <label for="origin-query">Origin</label>
-            <input id="origin-query" type="text" value="Delhi" required />
-          </div>
-          <div class="input-group">
-            <label for="destination-query">Destination</label>
-            <input id="destination-query" type="text" value="Agra" required />
-          </div>
-          <div class="input-group">
-            <label for="departure-input">Departure Time (next 48 hours)</label>
-            <input id="departure-input" type="datetime-local" required />
-          </div>
-          <button type="submit" class="btn-primary">Analyze &amp; Compare Routes</button>
-        </form>
-
+        <section class="card" aria-label="Saved and recent routes">
+          <h2>Check before you leave</h2>
+          <div id="saved-routes" class="stack"></div>
+          <p id="route-storage-status" class="hint" role="status"></p>
+        </section>
         <div id="routes-result" class="stack">
           <div class="card empty-state">
-            Enter origin and destination to inspect 8 sampled road checkpoints per route.
+            Compare routes to see visibility and fog risk at roadside checkpoints.
           </div>
         </div>
       </section>
 
       <section id="journey-panel" class="panel" role="tabpanel" hidden>
-        <h2>Live Journey &amp; Fog Alerts</h2>
-        <p class="hint">Start a route from the Route Check tab, then simulate driving checkpoints along the road.</p>
+        <section class="search-card card">
+          <h2>My journey</h2>
+          <p class="hint">Track your progress with GPS or preview the weather at a checkpoint.</p>
+        </section>
 
         <div id="journey-status" class="card empty-state">
           No active journey yet. Compare routes and click <strong>Start Journey</strong> on one.
         </div>
 
+      </section>
+
+      <section id="alerts-panel" class="panel" role="tabpanel" hidden>
+        <section class="search-card card">
+          <h2>Safety alerts</h2>
+          <p class="hint">Review visibility alerts and forecast changes for your journey.</p>
+          <div class="alerts-toolbar">
+            <div class="alert-filters" role="group" aria-label="Filter alerts by priority">
+              <button type="button" class="btn-secondary active-toggle" data-alert-filter="all">All</button>
+              <button type="button" class="btn-secondary" data-alert-filter="critical">Critical</button>
+              <button type="button" class="btn-secondary" data-alert-filter="warning">Warning</button>
+              <button type="button" class="btn-secondary" data-alert-filter="info">Info</button>
+            </div>
+            <button type="button" id="clear-alerts-btn" class="btn-secondary">Clear alerts</button>
+          </div>
+        </section>
+        <div id="alerts-preview" class="stack" aria-live="polite"></div>
         <div id="alerts-feed" class="stack" aria-live="polite"></div>
       </section>
 
@@ -114,8 +173,15 @@
       </footer>
     </aside>
 
-    <section class="map-section" aria-label="Interactive Fog Map">
-      <div id="map"></div>
+    <aside class="dashboard-side">
+      <section class="map-section" aria-label="Interactive fog and safety map">
+        <div class="map-heading">
+          <h2>Interactive fog &amp; safety map</h2>
+          <label class="voice-toggle"><input type="checkbox" id="fog-markers" checked /> Fog markers</label>
+        </div>
+        <div class="map-frame">
+          <div id="map" tabindex="0" aria-label="Fog map" aria-describedby="map-navigation-help"></div>
+          <output id="map-visibility" class="map-visibility" hidden></output>
       <div class="map-legend" aria-label="Fog Risk Legend">
         <h3>Visibility Risk</h3>
         <ul>
@@ -126,7 +192,48 @@
           <li><span class="dot risk-unknown"></span> Insufficient Data</li>
         </ul>
       </div>
-    </section>
+        </div>
+        <p class="hint map-hint" id="map-navigation-help">Drag to move around the map. Select a point to check fog.</p>
+        <p id="route-map-key" class="hint map-hint" hidden>Route forecast: green low risk · yellow moderate · red high or very high · gray missing data. Colors estimate conditions between checkpoints.</p>
+      </section>
+      <section class="card side-card fog-watch" aria-labelledby="watch-title">
+        <div class="side-card-heading">
+          <h2 id="watch-title">Fog watch</h2>
+          <button type="button" id="fog-watch-toggle" class="btn-chip" aria-pressed="false">Off</button>
+        </div>
+        <p class="hint">Alert me when visibility drops below</p>
+        <div class="watch-thresholds" role="group" aria-label="Visibility alert threshold">
+          <button type="button" data-visibility-limit="1000" aria-pressed="true">1 km</button>
+          <button type="button" data-visibility-limit="2000" aria-pressed="false">2 km</button>
+          <button type="button" data-visibility-limit="5000" aria-pressed="false">5 km</button>
+        </div>
+        <div class="verdict-actions">
+          <button type="button" class="btn-chip" id="watch-voice">Voice</button>
+          <button type="button" class="btn-chip" id="watch-notifications">Notifications</button>
+        </div>
+        <p id="watch-status" class="hint" role="status"></p>
+      </section>
+      <section class="card side-card" aria-labelledby="route-summary-title">
+        <h2 id="route-summary-title">Along your route</h2>
+        <p id="route-summary-status" class="hint">Plan a route to see visibility at its checkpoints.</p>
+        <ul id="route-summary" class="route-summary"></ul>
+      </section>
+      <section class="card side-card" aria-labelledby="checklist-title">
+        <h2 id="checklist-title">Fog-ready checklist</h2>
+        <ul class="fog-checklist">
+          <li><strong>Use low-beam headlights</strong><span>High beams can reflect off fog and make it harder to see.</span></li>
+          <li><strong>Leave extra following distance</strong><span>Give yourself more time to react to sudden stops.</span></li>
+          <li><strong>Check again before you leave</strong><span>Visibility can change quickly in patchy fog.</span></li>
+        </ul>
+        <a class="emergency-link" href="tel:112">Emergency in India? Call 112</a>
+      </section>
+      <section class="card briefing-card" aria-labelledby="briefing-title">
+        <h2 id="briefing-title">Journey safety briefing</h2>
+        <button type="button" class="btn-chip" id="export-briefing" disabled>Export route briefing</button>
+        <button type="button" class="btn-chip" id="briefing-gps" disabled>Sync with GPS</button>
+        <p id="briefing-status" class="hint" role="status"></p>
+      </section>
+    </aside>
   </main>
 
   <script

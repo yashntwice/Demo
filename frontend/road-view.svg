@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 260" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="fogBand" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#cfe0f5" stop-opacity="0"></stop><stop offset=".5" stop-color="#cfe0f5" stop-opacity="1"></stop><stop offset="1" stop-color="#cfe0f5" stop-opacity="0"></stop></linearGradient>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c1830"></stop><stop offset="1" stop-color="#15304d"></stop></linearGradient>
+        </defs>
+        <rect width="360" height="260" fill="url(#sky)"></rect>
+        <circle cx="270" cy="62" r="20" fill="#cfe0f5" opacity=".9"></circle>
+        <path d="M0 120 L40 98 80 114 124 86 168 112 210 112 252 90 300 110 340 94 360 108 V130 H0 Z" fill="#17294a"></path>
+        <path d="M0 126 L60 112 120 124 190 108 250 122 310 110 360 122 V140 H0 Z" fill="#102039"></path>
+        <polygon points="166,124 194,124 350,260 10,260" fill="#1b2d4d"></polygon>
+        <polygon points="166,124 172,124 40,260 10,260" fill="#243a5f"></polygon>
+        <polygon points="188,124 194,124 350,260 320,260" fill="#243a5f"></polygon>
+        <g fill="#5cc0f7" opacity=".85">
+          <polygon points="179,128 181,128 181.5,138 178.5,138"></polygon>
+          <polygon points="178.4,146 181.6,146 182.6,166 177.4,166"></polygon>
+          <polygon points="177.6,178 182.4,178 184,208 176,208"></polygon>
+          <polygon points="176.6,222 183.4,222 186,260 174,260"></polygon>
+        </g>
+        <rect x="0" y="108" width="360" height="40" fill="url(#fogBand)" opacity=".1"></rect>
+        <rect x="0" y="150" width="360" height="36" fill="url(#fogBand)" opacity=".06"></rect>
+      </svg>

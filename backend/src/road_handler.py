@@ -12,7 +12,7 @@ import boto3
 
 from road_common import ApiError, _body, _identifier, table
 from road_common import parse_timestamp
-from road_adapter import road_routes, weather_at, weather_series
+from road_adapter import airport_observation, road_routes, weather_at, weather_series
 from road_engine import LEVELS, coordinate, distance_km, exposure, sample_geometry
 
 
@@ -21,9 +21,16 @@ def response(status, data):
             "body": json.dumps(data, default=float, allow_nan=False)}
 
 
-def _weather(location, when):
+def _weather(location, when, delays=()):
     try:
-        return weather_at(weather_series(location), when)
+        rows = weather_series(location)
+        current = weather_at(rows, when)
+        if delays:
+            current["later_risks"] = [
+                weather_at(rows, when + timedelta(minutes=delay))["risk_state"]
+                for delay in delays
+            ]
+        return current
     except (OSError, URLError, ValueError, KeyError, IndexError):
         return {"risk_state": "INSUFFICIENT_DATA", "reason": "WEATHER_PROVIDER_UNAVAILABLE", "timestamp_iso": when.isoformat()}
 
@@ -43,27 +50,68 @@ def _outlook(point):
         return {**point, "weather": {"risk_state": "INSUFFICIENT_DATA"}}
 
 
-def analyze_route(route, departure):
-    points = sample_geometry(route["geometry"]["coordinates"])
+def _departure_advice(samples, departure, delays):
+    baseline = [LEVELS.get(sample["weather"]["risk_state"]) for sample in samples]
+    alternatives = [sample["weather"].pop("later_risks", [None] * len(delays)) for sample in samples]
+    if None in baseline:
+        return {"status": "INSUFFICIENT_DATA"}
+
+    def score(risks):
+        return (max(risks), sum(risk >= LEVELS["HIGH"] for risk in risks), sum(risks))
+
+    best_score = score(baseline)
+    advice = {"status": "NO_IMPROVEMENT"}
+    complete = False
+    for delay, states in zip(delays, zip(*alternatives)):
+        ranks = [LEVELS.get(state) for state in states]
+        if None in ranks:
+            continue
+        complete = True
+        candidate = score(ranks)
+        if candidate < best_score:
+            best_score = candidate
+            advice = {"status": "IMPROVED", "delay_minutes": delay,
+                      "departure_iso": (departure + timedelta(minutes=delay)).isoformat(),
+                      "heavy_checkpoints": candidate[1], "original_heavy_checkpoints": score(baseline)[1]}
+    return advice if complete else {"status": "INSUFFICIENT_DATA"}
+
+
+def analyze_route(route, departure, delays=()):
+    legs = route.get("legs", [])
+    durations = [
+        seconds for leg in legs
+        for seconds in leg.get("annotation", {}).get("duration", [])
+    ]
+    steps = [step for leg in legs for step in leg.get("steps", [])]
+    points = sample_geometry(route["geometry"]["coordinates"], segment_seconds=durations, steps=steps)
     total = points[-1]["distance_km"]
+    timing_method = "SEGMENT_DURATION" if "travel_fraction" in points[-1] else "DISTANCE_PROPORTION"
 
     def inspect(point):
-        fraction = point["distance_km"] / total if total else 0
+        distance_fraction = point["distance_km"] / total if total else 0
+        fraction = point.pop("travel_fraction", distance_fraction)
         arrival = departure + timedelta(seconds=route["duration"] * fraction)
-        return {**point, "expected_arrival_iso": arrival.isoformat(), "weather": _weather(point, arrival)}
+        weather = _weather(point, arrival, delays) if delays else _weather(point, arrival)
+        return {**point, "expected_arrival_iso": arrival.isoformat(), "weather": weather}
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         samples = list(pool.map(inspect, points))
+    advice = {"departure_advice": _departure_advice(samples, departure, delays)} if delays else {}
     return {"geometry": route["geometry"], "distance_km": route["distance"] / 1000,
-            "duration_mins": route["duration"] / 60, "samples": samples, **exposure(samples)}
+            "duration_mins": route["duration"] / 60, "timing_method": timing_method,
+            "samples": samples, **exposure(samples), **advice}
 
 
 def _routes(data):
     origin, destination = coordinate(data.get("origin")), coordinate(data.get("destination"))
     departure = parse_timestamp(data.get("departure_iso", datetime.now(UTC).isoformat()))
-    if not datetime.now(UTC) - timedelta(minutes=5) <= departure <= datetime.now(UTC) + timedelta(hours=48):
+    now = datetime.now(UTC)
+    horizon = now + timedelta(hours=48)
+    if not now - timedelta(minutes=5) <= departure <= horizon:
         raise ValueError("departure_iso must be within the next 48 hours")
-    routes = [analyze_route(route, departure) for route in road_routes(origin, destination)]
+    delays = tuple(delay for delay in (30, 60, 90)
+                   if departure + timedelta(minutes=delay) <= horizon) if data.get("compare_departures") is True else ()
+    routes = [analyze_route(route, departure, delays) for route in road_routes(origin, destination)]
     return {"origin": origin, "destination": destination, "departure_iso": departure.isoformat(), "routes": routes,
             "advisory": "Visibility thresholds are prototype estimates. Review road conditions and official travel guidance."}
 
@@ -123,20 +171,29 @@ def lambda_handler(event, context):
         if route in ("GET /weather", "GET /forecast"):
             params = event.get("queryStringParameters") or {}
             location = coordinate({key: float(params[key]) for key in ("latitude", "longitude")})
-            rows = weather_series(location)
+            try:
+                rows = weather_series(location)
+            except OSError:
+                return response(503, {"error": "The weather service is temporarily unavailable.",
+                                      "risk_state": "INSUFFICIENT_DATA"})
             now = datetime.now(UTC)
+            snapshot = {"location": location}
             if route == "GET /weather":
                 weather = weather_at(rows, now)
                 snapshot = {"location_id": f"{location['latitude']:.4f},{location['longitude']:.4f}",
                             "location": location, "weather": weather}
+                if params.get("include_observation") == "1":
+                    snapshot["airport_observation"] = airport_observation(location)
                 table("ROAD_WEATHER_TABLE").put_item(Item=_stored(snapshot))
-                return response(200, snapshot)
+                if params.get("include_forecast") != "1":
+                    return response(200, snapshot)
             forecast = [weather_at(rows, now + timedelta(hours=hour)) for hour in range(24)]
             current_rank = LEVELS.get(forecast[0]["risk_state"])
             deterioration = current_rank is not None and LEVELS.get(forecast[1]["risk_state"], -1) > current_rank
             improvement = next((row["timestamp_iso"] for row in forecast[1:]
                                 if current_rank is not None and 0 <= LEVELS.get(row["risk_state"], -1) < current_rank), None)
-            return response(200, {"location": location, "forecast": forecast,
+            return response(200, {**snapshot, "forecast": forecast,
+                                  "day_timeline": [weather_at(rows, now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour)) for hour in range(-24, 48)],
                                   "deterioration_next_hour": deterioration,
                                   "potential_improvement_iso": improvement,
                                   "method": "VISIBILITY_RULES_ON_PROVIDER_FORECAST"})

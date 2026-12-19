@@ -13,13 +13,15 @@ All endpoints use AWS IAM request signing. The road stack provisions RoadWeather
 | --- | --- | --- |
 | GET /weather | latitude and longitude query parameters | Latest hourly model estimate, source, timestamp, visibility, temperature, humidity, dew point, wind speed in m/s, weather code, and prototype risk. Saves the result in RoadWeather. |
 | GET /forecast | latitude and longitude query parameters | Next 24 hourly estimates, next-hour deterioration indicator, potential improvement time. |
-| POST /routes/analyze | origin, destination, optional departure_iso | Road geometry, route alternatives, distance, duration, eight samples per route, visibility exposure and coverage. |
-| POST /routes/compare | Same input | Alternatives for comparison by distance, time, coverage, and fog exposure. |
+| POST /routes/analyze | origin, destination, optional departure_iso | Road geometry, route alternatives, distance, duration, eight samples per route, visibility exposure and coverage. Intermediate samples use OSRM driving maneuvers where available. Other samples are marked as forecast points. |
+| POST /routes/compare | Same input, optional `compare_departures: true` | Alternatives for comparison by distance, time, coverage, and fog exposure. With departure comparison enabled, each route reports whether a 30-, 60-, or 90-minute delay within the departure window improves the forecast. |
 | POST /journeys | Same input, optional route_index | Stores selected route and issues a pre-journey SNS advisory if sampled visibility is high risk. |
 | GET /journeys/{journey_id} | Journey identifier | Stored road journey. |
 | POST /journeys/{journey_id}/position | latitude, longitude, timestamp_iso | Refreshes remaining sample weather and issues a deduplicated upcoming-zone advisory. |
 
 Locations use numeric latitude and longitude. Departures use an explicit UTC offset and must fall within the next 48 hours. Position observations must be recent and within 500 metres of route geometry. Distances ahead are estimates along the route to a sampled point.
+
+Departure comparisons use the Open-Meteo hourly forecasts for the same route checkpoints. FogSafe requires usable visibility at every checkpoint for both departures before recommending a delay.
 
 ```json
 {
@@ -28,7 +30,7 @@ Locations use numeric latitude and longitude. Departures use an explicit UTC off
 }
 ```
 
-Open-Meteo supplies model forecasts, including the latest hourly estimate. Responses identify MODEL_FORECAST when provided by the adapter. OSRM supplies road geometry and available alternatives. Public provider availability and usage terms apply. Configure WEATHER_API_URL and ROUTING_API_URL on the road Lambda for compatible hosted providers. Attribution belongs in the frontend, including Open-Meteo and OpenStreetMap contributors.
+Open-Meteo supplies hourly model estimates and forecasts, including earlier hours for the timeline. OSRM supplies road geometry and alternatives. Set `WEATHER_API_URL` or `ROUTING_API_URL` to use compatible endpoints.
 
 Thresholds follow the prototype in the root README. Missing or invalid visibility produces INSUFFICIENT_DATA. Overall road safety requires additional information about traffic, road conditions, and official guidance. Humidity never substitutes for a visibility measurement.
 

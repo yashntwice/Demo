@@ -38,23 +38,70 @@ def distance_km(first, second):
     return 6371 * 2 * math.asin(min(1, math.sqrt(a)))
 
 
-def sample_geometry(coordinates, count=8):
-    """Sample by distance along returned road geometry, preserving endpoints."""
+def sample_geometry(coordinates, count=8, segment_seconds=None, steps=()):
+    """Prefer driving maneuvers near each weather sampling target."""
     distances = [0.0]
     for first, second in zip(coordinates, coordinates[1:]):
         distances.append(distances[-1] + distance_km(first, second))
+    cumulative_seconds = [0.0]
+    if segment_seconds and len(segment_seconds) == len(distances) - 1 and all(
+        isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds >= 0
+        for seconds in segment_seconds
+    ):
+        for seconds in segment_seconds:
+            cumulative_seconds.append(cumulative_seconds[-1] + seconds)
+
+    maneuvers = {}
+    if steps and distances[-1] > 0:
+        vertices = {}
+        for index, coordinate_pair in enumerate(coordinates):
+            vertices.setdefault(tuple(coordinate_pair), []).append(index)
+        spacing = distances[-1] / (count - 1)
+        step_start_km = 0
+        for step in steps:
+            maneuver = step.get("maneuver", {})
+            matches = vertices.get(tuple(maneuver.get("location", ())), ())
+            if matches and maneuver.get("type") not in ("depart", "arrive", "notification", "new name"):
+                vertex = min(matches, key=lambda index: abs(distances[index] - step_start_km))
+                distance = distances[vertex]
+                slot = round(distance / spacing)
+                if 0 < slot < count - 1:
+                    previous = maneuvers.get(slot)
+                    target = slot * spacing
+                    if previous is None or abs(distance - target) < abs(distances[previous[0]] - target):
+                        maneuvers[slot] = (vertex, step)
+            step_start_km += step.get("distance", 0) / 1000
+
     samples = []
     index = 1
     for part in range(count):
         target = distances[-1] * part / (count - 1)
+        checkpoint = {"checkpoint_kind": "FORECAST_POINT"}
+        if part == 0:
+            checkpoint["checkpoint_kind"] = "ORIGIN"
+        elif part == count - 1:
+            checkpoint["checkpoint_kind"] = "DESTINATION"
+        elif part in maneuvers:
+            vertex, step = maneuvers[part]
+            target = distances[vertex]
+            checkpoint["checkpoint_kind"] = "MANEUVER"
+            checkpoint["checkpoint_name"] = step.get("name") or step.get("ref") or step["maneuver"]["type"].replace("_", " ").capitalize()
         while index < len(distances) - 1 and distances[index] < target:
             index += 1
         width = distances[index] - distances[index - 1]
         fraction = (target - distances[index - 1]) / width if width else 0
         first, second = coordinates[index - 1], coordinates[index]
-        samples.append({"longitude": first[0] + fraction * (second[0] - first[0]),
-                        "latitude": first[1] + fraction * (second[1] - first[1]),
-                        "distance_km": round(target, 3)})
+        point = {"longitude": first[0] + fraction * (second[0] - first[0]),
+                 "latitude": first[1] + fraction * (second[1] - first[1]),
+                 "distance_km": round(target, 3), **checkpoint}
+        if part in maneuvers:
+            point["longitude"], point["latitude"] = coordinates[maneuvers[part][0]]
+        if cumulative_seconds[-1] > 0:
+            elapsed = cumulative_seconds[index - 1] + fraction * segment_seconds[index - 1]
+            if part == count - 1:
+                elapsed = cumulative_seconds[-1]
+            point["travel_fraction"] = elapsed / cumulative_seconds[-1]
+        samples.append(point)
     return samples
 
 
